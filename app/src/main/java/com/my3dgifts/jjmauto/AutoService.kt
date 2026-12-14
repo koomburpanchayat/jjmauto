@@ -184,8 +184,8 @@ class AutoService : AccessibilityService() {
             val done = loadDone()
             var count = 0
             while (running) {
-                if (!has(nodes(), "Select Habitation")) {
-                    say("'Select Habitation' screen la irundhu start pannunga"); break
+                if (!goToEntry()) {
+                    say("Home illa 'Select Habitation' screen la irundhu start pannunga"); break
                 }
                 val name = pickHabitation(manual, done)
                 if (name == null) {
@@ -202,6 +202,27 @@ class AutoService : AccessibilityService() {
             running = false
             ui.post { startBtn.text = "▶" }
         }
+    }
+
+    /** Select Habitation screen ku poga: success popup Ok, home la "Daily water supply entry" card */
+    private fun goToEntry(): Boolean {
+        for (i in 0 until 14) {
+            if (!running) return false
+            val l = nodes()
+            if (has(l, "Select Habitation")) return true
+            val ok = l.firstOrNull { it.text.equals("Ok", true) }
+            if (ok != null && has(l, "saved on your phone")) {
+                click(ok); sleep(1500); continue
+            }
+            if (has(l, "Submit daily distribution reports") || has(l, "Our Services")) {
+                val card = l.firstOrNull { it.text.contains("Daily water supply entry", true) }
+                    ?: l.firstOrNull { it.text.contains("Submit daily distribution reports", true) }
+                if (card != null) { click(card); sleep(1500) } else { scroll(true); sleep(600) }
+                continue
+            }
+            sleep(700)
+        }
+        return false
     }
 
     private val stopWords = setOf(
@@ -280,7 +301,8 @@ class AutoService : AccessibilityService() {
         click(sub); sleep(1000)
         val sl = waitFor(8000) { has(it, "Save Locally") } ?: return -1
         click(sl.first { it.text.contains("Save Locally", true) }); sleep(1500)
-        waitFor(10000) { has(it, "Select Habitation") } ?: return -1
+        // "Data has been saved on your phone" -> Ok -> Home -> Daily water supply entry
+        if (!goToEntry()) return -1
         return added.size
     }
 
