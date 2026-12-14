@@ -300,11 +300,33 @@ class AutoService : AccessibilityService() {
 
         val lab = nodes().firstOrNull { it.text.contains("Linked Primary Water Resource", true) }
         if (lab != null) {
-            val cand = nodes().filter { it.r.top >= lab.r.bottom - 2 && !it.text.equals("Submit", true) }
-                .sortedBy { it.r.top }
-            val pick = cand.firstOrNull { it.text.contains("Borewell", true) || it.text.contains("Drinking", true) }
-                ?: cand.firstOrNull()
-            pick?.let { click(it); sleep(600) }
+            val sw = resources.displayMetrics.widthPixels
+            val subN = nodes().lastOrNull { it.text.equals("Submit", true) }
+            // radio = label illaatha, chhota clickable node, right side, label-ku keezha
+            val radios = ArrayList<Pair<Int, AccessibilityNodeInfo>>()
+            for (n in raw()) {
+                if (!n.isClickable || !n.isVisibleToUser || label(n).isNotEmpty()) continue
+                if ((n.className?.toString() ?: "").contains("ImageView")) continue
+                val r = Rect(); n.getBoundsInScreen(r)
+                if (r.top < lab.r.bottom) continue
+                if (subN != null && r.bottom > subN.r.top) continue
+                if (r.width() > sw * 0.2 || r.left < sw * 0.6) continue
+                radios.add(Pair(r.top, n))
+            }
+            radios.sortBy { it.first }
+            val first = radios.firstOrNull()?.second
+            if (first != null) {
+                if (!first.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    val r = Rect(); first.getBoundsInScreen(r)
+                    tap(r.centerX().toFloat(), r.centerY().toFloat())
+                }
+                sleep(700)
+            } else {
+                // fallback: first resource row-oda right side radio position
+                val row = nodes().filter { it.r.top >= lab.r.bottom && it.text.contains("(") }
+                    .minByOrNull { it.r.top }
+                if (row != null) { tap(row.r.right - sw * 0.053f, row.r.top + sw * 0.07f); sleep(700) }
+            }
         }
 
         val sub = nodes().lastOrNull { it.text.equals("Submit", true) } ?: return false
