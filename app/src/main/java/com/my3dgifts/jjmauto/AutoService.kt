@@ -1,0 +1,328 @@
+package com.my3dgifts.jjmauto
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.SharedPreferences
+import android.graphics.Path
+import android.graphics.PixelFormat
+import android.graphics.Rect
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
+import android.view.WindowManager
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.Toast
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.abs
+
+class N(val node: AccessibilityNodeInfo, val text: String, val r: Rect)
+
+class AutoService : AccessibilityService() {
+
+    companion object {
+        const val DEFAULT_MANUAL = "Kuttyammakulam\nValnaiyackunur\nThoppanur"
+    }
+
+    private val ui = Handler(Looper.getMainLooper())
+    private lateinit var prefs: SharedPreferences
+    private lateinit var startBtn: Button
+    @Volatile private var running = false
+    private var worker: Thread? = null
+
+    override fun onAccessibilityEvent(e: AccessibilityEvent?) {}
+    override fun onInterrupt() { running = false }
+
+    override fun onServiceConnected() {
+        prefs = getSharedPreferences("jjm", Context.MODE_PRIVATE)
+        buildOverlay()
+    }
+
+    // ---------- overlay ----------
+    private fun buildOverlay() {
+        val wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        val box = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        startBtn = Button(this).apply {
+            text = "▶"; textSize = 14f; minWidth = 0; minimumWidth = 0
+            setOnClickListener { toggle() }
+        }
+        val dumpBtn = Button(this).apply {
+            text = "🐞"; textSize = 14f; minWidth = 0; minimumWidth = 0
+            setOnClickListener { dump() }
+        }
+        box.addView(startBtn); box.addView(dumpBtn)
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.BOTTOM or Gravity.START; y = 160 }
+        wm.addView(box, lp)
+    }
+
+    private fun say(s: String) { ui.post { Toast.makeText(this, s, Toast.LENGTH_LONG).show() } }
+
+    private fun toggle() {
+        if (running) { running = false; worker?.interrupt(); startBtn.text = "▶"; return }
+        running = true; startBtn.text = "■"
+        worker = Thread { runAll() }.also { it.start() }
+    }
+
+    // ---------- done list ----------
+    private fun today() = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+    private fun loadDone(): MutableSet<String> {
+        if (prefs.getString("doneDate", "") != today()) {
+            prefs.edit().remove("done").putString("doneDate", today()).apply()
+        }
+        return HashSet(prefs.getStringSet("done", emptySet()) ?: emptySet())
+    }
+    private fun saveDone(s: Set<String>) { prefs.edit().putStringSet("done", HashSet(s)).apply() }
+
+    // ---------- helpers ----------
+    private fun norm(s: String) = s.lowercase().replace(Regex("[^a-z0-9]"), "")
+    private fun sleep(ms: Long) { try { Thread.sleep(ms) } catch (e: InterruptedException) { running = false } }
+
+    private fun label(n: AccessibilityNodeInfo): String =
+        (n.text?.toString() ?: n.contentDescription?.toString() ?: "").replace("\n", " ").trim()
+
+    private fun nodes(): List<N> {
+        val out = ArrayList<N>()
+        fun walk(n: AccessibilityNodeInfo?, d: Int) {
+            if (n == null || d > 60) return
+            val t = label(n)
+            if (t.isNotEmpty() && n.isVisibleToUser) {
+                val r = Rect(); n.getBoundsInScreen(r); out.add(N(n, t, r))
+            }
+            for (i in 0 until n.childCount) walk(n.getChild(i), d + 1)
+        }
+        walk(rootInActiveWindow, 0)
+        return out
+    }
+
+    private fun raw(): List<AccessibilityNodeInfo> {
+        val out = ArrayList<AccessibilityNodeInfo>()
+        fun walk(n: AccessibilityNodeInfo?, d: Int) {
+            if (n == null || d > 60) return
+            out.add(n)
+            for (i in 0 until n.childCount) walk(n.getChild(i), d + 1)
+        }
+        walk(rootInActiveWindow, 0)
+        return out
+    }
+
+    private fun has(l: List<N>, s: String) = l.any { it.text.contains(s, true) }
+
+    private fun waitFor(timeout: Long, pred: (List<N>) -> Boolean): List<N>? {
+        val end = System.currentTimeMillis() + timeout
+        while (running && System.currentTimeMillis() < end) {
+            val l = nodes()
+            if (pred(l)) return l
+            sleep(300)
+        }
+        return null
+    }
+
+    private fun tap(x: Float, y: Float): Boolean {
+        val p = Path().apply { moveTo(x, y) }
+        val g = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(p, 0, 60)).build()
+        val ok = dispatchGesture(g, null, null)
+        sleep(250)
+        return ok
+    }
+
+    private fun click(n: N): Boolean {
+        var c: AccessibilityNodeInfo? = n.node
+        var i = 0
+        while (c != null && i < 6) {
+            if (c.isClickable && c.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+            c = c.parent; i++
+        }
+        return tap(n.r.centerX().toFloat(), n.r.centerY().toFloat())
+    }
+
+    private fun scroll(forward: Boolean): Boolean {
+        val sc = raw().filter { it.isScrollable && it.isVisibleToUser }
+        val t = sc.lastOrNull()
+        if (t != null) {
+            val a = if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+            if (t.performAction(a)) return true
+        }
+        val dm = resources.displayMetrics
+        val x = dm.widthPixels / 2f
+        val a = dm.heightPixels * 0.72f
+        val b = dm.heightPixels * 0.35f
+        val p = Path().apply { if (forward) { moveTo(x, a); lineTo(x, b) } else { moveTo(x, b); lineTo(x, a) } }
+        val g = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(p, 0, 350)).build()
+        val ok = dispatchGesture(g, null, null)
+        sleep(500)
+        return ok
+    }
+
+    private fun scrollTop() {
+        var last = ""
+        for (i in 0 until 15) {
+            val sig = nodes().joinToString("|") { it.text }
+            if (sig == last) break
+            last = sig
+            scroll(false); sleep(450)
+        }
+    }
+
+    // ---------- main flow ----------
+    private fun runAll() {
+        try {
+            val manual = (prefs.getString("manual", DEFAULT_MANUAL) ?: DEFAULT_MANUAL)
+                .lines().map { norm(it) }.filter { it.isNotEmpty() }.toSet()
+            val done = loadDone()
+            var count = 0
+            while (running) {
+                if (!has(nodes(), "Select Habitation")) {
+                    say("'Select Habitation' screen la irundhu start pannunga"); break
+                }
+                val name = pickHabitation(manual, done)
+                if (name == null) {
+                    say("Mudinjuthu ✔  $count habitation local save. Ippo manual 3 pannitu Sync pannunga"); break
+                }
+                val r = process(name)
+                if (r == 0) { say("$name ku OHT kidaikala - back poi, manual list la serthutu thirumba start pannunga"); break }
+                if (r < 0) { say("$name la error / stop"); break }
+                done.add(norm(name)); saveDone(done); count++
+            }
+        } catch (e: Exception) {
+            say("Error: ${e.message}")
+        } finally {
+            running = false
+            ui.post { startBtn.text = "▶" }
+        }
+    }
+
+    private val stopWords = setOf(
+        "selecthabitation", "distributionentry", "dailywatersupplyentry",
+        "yes", "no", "morning", "afternoon", "session", "watersource"
+    )
+
+    private fun pickHabitation(manual: Set<String>, done: Set<String>): String? {
+        val trig = nodes().firstOrNull { it.text.equals("Select Habitation", true) } ?: return null
+        click(trig); sleep(1000)
+        var last = ""
+        for (i in 0 until 30) {
+            if (!running) return null
+            val items = nodes().filter {
+                val k = norm(it.text)
+                k.length > 2 && k !in stopWords && !it.text.startsWith("Update daily", true) &&
+                    !it.text.startsWith("Is drinking", true) && !it.text.matches(Regex("\\d+")) &&
+                    it.r.top >= trig.r.top - 8
+            }
+            val pick = items.firstOrNull { norm(it.text) !in done && norm(it.text) !in manual }
+            if (pick != null) { val t = pick.text; click(pick); sleep(900); return t }
+            val sig = items.joinToString("|") { it.text }
+            if (sig == last) { performGlobalAction(GLOBAL_ACTION_BACK); return null }
+            last = sig
+            scroll(true); sleep(500)
+        }
+        return null
+    }
+
+    private val ohtRe = Regex("OHT/[A-Za-z0-9/]+", RegexOption.IGNORE_CASE)
+
+    private fun ohtMatches(l: List<N>, name: String): List<Pair<String, N>> {
+        val nn = norm(name)
+        val adds = l.filter { it.text.length <= 8 && it.text.contains("Add", true) }
+        val res = ArrayList<Pair<String, N>>()
+        for (id in l) {
+            val m = ohtRe.find(id.text) ?: continue
+            val locOk = norm(id.text.substring(m.range.last + 1)) == nn ||
+                l.any { it !== id && norm(it.text) == nn && it.r.top >= id.r.top - 5 && it.r.top - id.r.top < 170 }
+            if (!locOk) continue
+            val add = adds.minByOrNull { abs(it.r.centerY() - id.r.centerY()) } ?: continue
+            if (abs(add.r.centerY() - id.r.centerY()) > 220) continue
+            res.add(Pair(m.value, add))
+        }
+        return res
+    }
+
+    /** returns number of OHT added (0 = none found), -1 = error */
+    private fun process(name: String): Int {
+        waitFor(8000) { has(it, "Is drinking water distributed") } ?: return -1
+        nodes().firstOrNull { it.text.equals("Yes", true) }?.let { click(it); sleep(1000) }
+        waitFor(8000) { has(it, "Water source") } ?: return -1
+        scrollTop()
+
+        val added = HashSet<String>()
+        var last = ""
+        var stuck = 0
+        for (iter in 0 until 80) {
+            if (!running) return -1
+            val l = nodes()
+            val m = ohtMatches(l, name).firstOrNull { it.first !in added }
+            if (m != null) {
+                added.add(m.first)
+                click(m.second); sleep(1000)
+                if (!handleDialog()) return -1
+                continue
+            }
+            val sig = l.joinToString("|") { it.text }
+            if (sig == last) { stuck++; if (stuck >= 2) break } else stuck = 0
+            last = sig
+            scroll(true); sleep(600)
+        }
+        if (added.isEmpty()) return 0
+
+        val sub = nodes().lastOrNull { it.text.equals("Submit", true) } ?: return -1
+        click(sub); sleep(1000)
+        val sl = waitFor(8000) { has(it, "Save Locally") } ?: return -1
+        click(sl.first { it.text.contains("Save Locally", true) }); sleep(1500)
+        waitFor(10000) { has(it, "Select Habitation") } ?: return -1
+        return added.size
+    }
+
+    private fun handleDialog(): Boolean {
+        waitFor(8000) { has(it, "Linked streets") } ?: return false
+        sleep(500)
+        nodes().firstOrNull { it.text.contains("more than 60", true) }?.let { click(it); sleep(500) }
+
+        val sa = nodes().firstOrNull { it.text.equals("Select All", true) }
+        if (sa != null) {
+            click(sa); sleep(600)
+            val boxes = raw().filter { it.isCheckable && it.isVisibleToUser }
+            if (boxes.isNotEmpty() && boxes.none { it.isChecked }) {
+                tap(sa.r.left - 25f, sa.r.centerY().toFloat()); sleep(500)
+            }
+        }
+
+        val lab = nodes().firstOrNull { it.text.contains("Linked Primary Water Resource", true) }
+        if (lab != null) {
+            val cand = nodes().filter { it.r.top >= lab.r.bottom - 2 && !it.text.equals("Submit", true) }
+                .sortedBy { it.r.top }
+            val pick = cand.firstOrNull { it.text.contains("Borewell", true) || it.text.contains("Drinking", true) }
+                ?: cand.firstOrNull()
+            pick?.let { click(it); sleep(600) }
+        }
+
+        val sub = nodes().lastOrNull { it.text.equals("Submit", true) } ?: return false
+        click(sub); sleep(1000)
+        waitFor(8000) { !has(it, "Linked streets") } ?: return false
+        sleep(500)
+        return true
+    }
+
+    // ---------- debug ----------
+    private fun dump() {
+        val sb = StringBuilder()
+        for (n in raw()) {
+            val r = Rect(); n.getBoundsInScreen(r)
+            sb.append("${n.className} | t='${n.text}' | d='${n.contentDescription}' | click=${n.isClickable} chk=${n.isCheckable}/${n.isChecked} scroll=${n.isScrollable} | $r\n")
+        }
+        val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("dump", sb.toString()))
+        say("Screen dump clipboard la copy aachu")
+    }
+}
