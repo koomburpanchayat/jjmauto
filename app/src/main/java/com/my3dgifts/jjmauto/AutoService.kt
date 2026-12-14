@@ -128,10 +128,10 @@ class AutoService : AccessibilityService() {
         return null
     }
 
-    private fun tap(x: Float, y: Float): Boolean {
+    private fun tap(x: Float, y: Float, dur: Long = 60): Boolean {
         val p = Path().apply { moveTo(x, y) }
         val g = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(p, 0, 60)).build()
+            .addStroke(GestureDescription.StrokeDescription(p, 0, dur)).build()
         val ok = dispatchGesture(g, null, null)
         sleep(250)
         return ok
@@ -299,41 +299,51 @@ class AutoService : AccessibilityService() {
         }
 
         val lab = nodes().firstOrNull { it.text.contains("Linked Primary Water Resource", true) }
-        if (lab != null) {
-            val sw = resources.displayMetrics.widthPixels
-            val subN = nodes().lastOrNull { it.text.equals("Submit", true) }
-            // radio = label illaatha, chhota clickable node, right side, label-ku keezha
-            val radios = ArrayList<Pair<Int, AccessibilityNodeInfo>>()
-            for (n in raw()) {
-                if (!n.isClickable || !n.isVisibleToUser || label(n).isNotEmpty()) continue
-                if ((n.className?.toString() ?: "").contains("ImageView")) continue
-                val r = Rect(); n.getBoundsInScreen(r)
-                if (r.top < lab.r.bottom) continue
-                if (subN != null && r.bottom > subN.r.top) continue
-                if (r.width() > sw * 0.2 || r.left < sw * 0.6) continue
-                radios.add(Pair(r.top, n))
-            }
-            radios.sortBy { it.first }
-            val first = radios.firstOrNull()?.second
-            if (first != null) {
-                if (!first.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                    val r = Rect(); first.getBoundsInScreen(r)
-                    tap(r.centerX().toFloat(), r.centerY().toFloat())
-                }
-                sleep(700)
-            } else {
-                // fallback: first resource row-oda right side radio position
-                val row = nodes().filter { it.r.top >= lab.r.bottom && it.text.contains("(") }
-                    .minByOrNull { it.r.top }
-                if (row != null) { tap(row.r.right - sw * 0.053f, row.r.top + sw * 0.07f); sleep(700) }
-            }
+        for (attempt in 0 until 4) {
+            if (!running) return false
+            if (lab != null) selectResource(lab, attempt)
+            val sub = nodes().lastOrNull { it.text.equals("Submit", true) } ?: return false
+            click(sub); sleep(1200)
+            // dialog close aanaa success; illana "Select Primary Water Resource" warning -> adutha method
+            if (waitFor(2500) { !has(it, "Linked streets") } != null) { sleep(500); return true }
         }
+        return false
+    }
 
-        val sub = nodes().lastOrNull { it.text.equals("Submit", true) } ?: return false
-        click(sub); sleep(1000)
-        waitFor(8000) { !has(it, "Linked streets") } ?: return false
-        sleep(500)
-        return true
+    private fun findRadio(lab: N): AccessibilityNodeInfo? {
+        val sw = resources.displayMetrics.widthPixels
+        val subN = nodes().lastOrNull { it.text.equals("Submit", true) }
+        var best: AccessibilityNodeInfo? = null
+        var bestTop = Int.MAX_VALUE
+        for (n in raw()) {
+            if (!n.isClickable || !n.isVisibleToUser || label(n).isNotEmpty()) continue
+            if ((n.className?.toString() ?: "").contains("ImageView")) continue
+            val r = Rect(); n.getBoundsInScreen(r)
+            if (r.top < lab.r.bottom) continue
+            if (subN != null && r.bottom > subN.r.top) continue
+            if (r.width() > sw * 0.2 || r.left < sw * 0.6) continue
+            if (r.top < bestTop) { bestTop = r.top; best = n }
+        }
+        return best
+    }
+
+    /** attempt 0: node click, 1: radio center gesture, 2: row text gesture, 3: long gesture on radio */
+    private fun selectResource(lab: N, attempt: Int) {
+        val sw = resources.displayMetrics.widthPixels
+        val radio = findRadio(lab)
+        val rr = Rect()
+        radio?.getBoundsInScreen(rr)
+        val row = nodes().filter { it.r.top >= lab.r.bottom && it.text.contains("(") }
+            .minByOrNull { it.r.top }
+        val rx = if (radio != null) rr.centerX().toFloat() else (row?.r?.right ?: sw) - sw * 0.053f
+        val ry = if (radio != null) rr.centerY().toFloat() else (row?.r?.top ?: lab.r.bottom + 100) + sw * 0.07f
+        when (attempt) {
+            0 -> if (radio == null || !radio.performAction(AccessibilityNodeInfo.ACTION_CLICK)) tap(rx, ry)
+            1 -> tap(rx, ry)
+            2 -> tap(((row?.r?.left ?: 100) + sw * 0.35f), ry)
+            else -> tap(rx, ry, 180)
+        }
+        sleep(700)
     }
 
     // ---------- debug ----------
