@@ -51,13 +51,17 @@ class AutoService : AccessibilityService() {
         val box = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         startBtn = Button(this).apply {
             text = "▶"; textSize = 14f; minWidth = 0; minimumWidth = 0
-            setOnClickListener { toggle() }
+            setOnClickListener { toggle(false) }
         }
         val dumpBtn = Button(this).apply {
             text = "🐞"; textSize = 14f; minWidth = 0; minimumWidth = 0
             setOnClickListener { dump() }
         }
-        box.addView(startBtn); box.addView(dumpBtn)
+        val contBtn = Button(this).apply {
+            text = "⏭"; textSize = 14f; minWidth = 0; minimumWidth = 0
+            setOnClickListener { toggle(true) }
+        }
+        box.addView(startBtn); box.addView(contBtn); box.addView(dumpBtn)
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
@@ -68,11 +72,13 @@ class AutoService : AccessibilityService() {
 
     private fun say(s: String) { ui.post { Toast.makeText(this, s, Toast.LENGTH_LONG).show() } }
 
-    private fun toggle() {
+    private fun toggle(resume: Boolean) {
         if (running) { running = false; worker?.interrupt(); startBtn.text = "▶"; return }
         running = true; startBtn.text = "■"
-        worker = Thread { runAll() }.also { it.start() }
+        worker = Thread { runAll(resume) }.also { it.start() }
     }
+
+    private var doneSet: MutableSet<String> = HashSet()
 
     // ---------- done list ----------
     private fun today() = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
@@ -177,24 +183,36 @@ class AutoService : AccessibilityService() {
     }
 
     // ---------- main flow ----------
-    private fun runAll() {
+    private fun runAll(resume: Boolean) {
         try {
             val manual = (prefs.getString("manual", DEFAULT_MANUAL) ?: DEFAULT_MANUAL)
                 .lines().map { norm(it) }.filter { it.isNotEmpty() }.toSet()
             val done = loadDone()
+            doneSet = done
             var count = 0
+            var first = resume
             while (running) {
-                if (!goToEntry()) {
-                    say("Home illa 'Select Habitation' screen la irundhu start pannunga"); break
+                val name: String?
+                if (first) {
+                    first = false
+                    name = currentHabitation()
+                    if (name == null) {
+                        say("Select panna habitation kandupidikka mudiyala. Habitation select panna screen la 🐞 dump anuppunga"); break
+                    }
+                } else {
+                    if (!goToEntry()) {
+                        say("Home illa 'Select Habitation' screen la irundhu start pannunga"); break
+                    }
+                    name = pickHabitation(manual, done)
+                    if (name == null) {
+                        say("Mudinjuthu ✔  $count habitation local save. Ippo manual 3 pannitu Sync pannunga"); break
+                    }
                 }
-                val name = pickHabitation(manual, done)
-                if (name == null) {
-                    say("Mudinjuthu ✔  $count habitation local save. Ippo manual 3 pannitu Sync pannunga"); break
-                }
-                val r = process(name)
-                if (r == 0) { say("$name ku OHT kidaikala - back poi, manual list la serthutu thirumba start pannunga"); break }
-                if (r < 0) { say("$name la error / stop"); break }
-                done.add(norm(name)); saveDone(done); count++
+                val nm: String = name ?: break
+                val r = process(nm)
+                if (r == 0) { say("$nm ku OHT kidaikala - back poi, manual list la serthutu thirumba start pannunga"); break }
+                if (r < 0) { say("$nm la error / stop"); break }
+                done.add(norm(nm)); saveDone(done); count++
             }
         } catch (e: Exception) {
             say("Error: ${e.message}")
@@ -204,20 +222,72 @@ class AutoService : AccessibilityService() {
         }
     }
 
+    /** click panni, screen maarunatha check pannum; maarala na gesture tap try pannum */
+    private fun clickUntil(finder: () -> N?, ok: (List<N>) -> Boolean, tries: Int = 3): Boolean {
+        for (i in 0 until tries) {
+            if (!running) return false
+            val n = finder() ?: return ok(nodes())
+            val cx = n.r.centerX().toFloat()
+            val cy = n.r.centerY().toFloat()
+            when (i) {
+                0 -> click(n)
+                1 -> tap(cx, cy)
+                else -> tap(cx, cy, 180)
+            }
+            if (waitFor(2500, ok) != null) return true
+        }
+        return false
+    }
+
+    /** Ippo select aagi irukkura habitation per */
+    private fun currentHabitation(): String? {
+        val l = nodes()
+        val isd = l.firstOrNull { it.text.contains("Is drinking water distributed", true) } ?: return null
+        l.firstOrNull { it.text.startsWith("Select Habitation ", true) && it.text.length > 20 }?.let {
+            return it.text.substring(18).trim()
+        }
+        val upd = l.firstOrNull { it.text.startsWith("Update daily", true) }
+        val minTop = upd?.r?.bottom ?: 0
+        val cands = l.filter {
+            val k = norm(it.text)
+            k.length > 2 && it.text.length > 3 && k !in stopWords &&
+                it.r.top >= minTop - 5 && it.r.bottom <= isd.r.top + 5 &&
+                !it.text.matches(Regex("\\d+")) &&
+                !it.text.startsWith("Update daily", true) && !it.text.startsWith("Is drinking", true)
+        }
+        return cands.minByOrNull { it.r.top }?.text
+    }
+
     /** Select Habitation screen ku poga: success popup Ok, home la "Daily water supply entry" card */
     private fun goToEntry(): Boolean {
         for (i in 0 until 14) {
             if (!running) return false
             val l = nodes()
             if (has(l, "Select Habitation")) return true
-            val ok = l.firstOrNull { it.text.equals("Ok", true) }
-            if (ok != null && has(l, "saved on your phone")) {
-                click(ok); sleep(1500); continue
+            if (has(l, "saved on your phone")) {
+                val okDone = clickUntil(
+                    { nodes().firstOrNull { it.text.equals("Ok", true) } },
+                    { !has(it, "saved on your phone") }
+                )
+                if (!okDone) {
+                    // Ok node kidaikala na, popup-oda Ok button position (~58% height) tap
+                    val dm = resources.displayMetrics
+                    tap(dm.widthPixels / 2f, dm.heightPixels * 0.584f)
+                    sleep(1200)
+                }
+                sleep(1000); continue
             }
             if (has(l, "Submit daily distribution reports") || has(l, "Our Services")) {
-                val card = l.firstOrNull { it.text.contains("Daily water supply entry", true) }
-                    ?: l.firstOrNull { it.text.contains("Submit daily distribution reports", true) }
-                if (card != null) { click(card); sleep(1500) } else { scroll(true); sleep(600) }
+                val okCard = clickUntil(
+                    {
+                        val x = nodes()
+                        x.firstOrNull { it.text.contains("Daily water supply entry", true) }
+                            ?: x.firstOrNull { it.text.contains("Submit daily distribution reports", true) }
+                    },
+                    { has(it, "Select Habitation") }
+                )
+                if (okCard) return true
+                scroll(true); sleep(600)
                 continue
             }
             sleep(700)
@@ -286,7 +356,13 @@ class AutoService : AccessibilityService() {
             val m = ohtMatches(l, name).firstOrNull { it.first !in added }
             if (m != null) {
                 added.add(m.first)
-                click(m.second); sleep(1000)
+                val mid = m.first
+                val opened = clickUntil(
+                    { ohtMatches(nodes(), name).firstOrNull { it.first == mid }?.second },
+                    { has(it, "Linked streets") }
+                )
+                if (!opened) return -1
+                sleep(800)
                 if (!handleDialog()) return -1
                 continue
             }
@@ -297,10 +373,19 @@ class AutoService : AccessibilityService() {
         }
         if (added.isEmpty()) return 0
 
-        val sub = nodes().lastOrNull { it.text.equals("Submit", true) } ?: return -1
-        click(sub); sleep(1000)
-        val sl = waitFor(8000) { has(it, "Save Locally") } ?: return -1
-        click(sl.first { it.text.contains("Save Locally", true) }); sleep(1500)
+        val subOk = clickUntil(
+            { nodes().lastOrNull { it.text.equals("Submit", true) } },
+            { has(it, "Save Locally") }
+        )
+        if (!subOk) return -1
+        val saveOk = clickUntil(
+            { nodes().firstOrNull { it.text.contains("Save Locally", true) } },
+            { !has(it, "Save Locally") }
+        )
+        if (!saveOk) return -1
+        // local save aanadhum udane done list la serkkum (stop aanaalum thirumba seyyaadhu)
+        doneSet.add(norm(name)); saveDone(doneSet)
+        sleep(1200)
         // "Data has been saved on your phone" -> Ok -> Home -> Daily water supply entry
         if (!goToEntry()) return -1
         return added.size
