@@ -190,7 +190,8 @@ class AutoService : AccessibilityService() {
             val done = loadDone()
             doneSet = done
             var count = 0
-            var first = resume
+            // habitation already select aagi irundha (▶ thattinaalum) adhula irundhu continue
+            var first = resume || currentHabitation() != null
             while (running) {
                 val name: String?
                 if (first) {
@@ -241,7 +242,9 @@ class AutoService : AccessibilityService() {
 
     /** Ippo select aagi irukkura habitation per */
     private fun currentHabitation(): String? {
-        val l = nodes()
+        var l = nodes()
+        val onForm = l.any { it.text.equals("Daily water supply entry", true) && it.r.top < 320 }
+        if (onForm && !has(l, "Is drinking water distributed")) { scrollTop(); l = nodes() }
         val isd = l.firstOrNull { it.text.contains("Is drinking water distributed", true) } ?: return null
         l.firstOrNull { it.text.startsWith("Select Habitation ", true) && it.text.length > 20 }?.let {
             return it.text.substring(18).trim()
@@ -328,8 +331,14 @@ class AutoService : AccessibilityService() {
         val nn = norm(name)
         val adds = l.filter { it.text.length <= 8 && it.text.contains("Add", true) }
         val res = ArrayList<Pair<String, N>>()
+        val cardRe = Regex("(OHT|Sintex)/", RegexOption.IGNORE_CASE)
+        val cardTops = l.filter { cardRe.containsMatchIn(it.text) }.map { it.r.top }.sorted()
+        val detailTops = l.filter { it.text.contains("Water Supplied Details", true) }.map { it.r.top }
         for (id in l) {
             val m = ohtRe.find(id.text) ?: continue
+            // already add aana card (Water Supplied Details kamikkum) skip
+            val nextTop = cardTops.firstOrNull { it > id.r.top + 5 } ?: Int.MAX_VALUE
+            if (detailTops.any { it > id.r.top && it < nextTop }) continue
             val locOk = norm(id.text.substring(m.range.last + 1)) == nn ||
                 l.any { it !== id && norm(it.text) == nn && it.r.top >= id.r.top - 5 && it.r.top - id.r.top < 170 }
             if (!locOk) continue
@@ -405,9 +414,15 @@ class AutoService : AccessibilityService() {
             }
         }
 
-        val lab = nodes().firstOrNull { it.text.contains("Linked Primary Water Resource", true) }
+        // neraiya street irundha resource row keezha irukkum -> dialog scroll panni radio theriyura varaikum
+        for (k in 0 until 8) {
+            val lb = nodes().firstOrNull { it.text.contains("Linked Primary Water Resource", true) }
+            if (lb != null && findRadio(lb) != null) break
+            scroll(true); sleep(500)
+        }
         for (attempt in 0 until 4) {
             if (!running) return false
+            val lab = nodes().firstOrNull { it.text.contains("Linked Primary Water Resource", true) }
             if (lab != null) selectResource(lab, attempt)
             val sub = nodes().lastOrNull { it.text.equals("Submit", true) } ?: return false
             click(sub); sleep(1200)
