@@ -189,6 +189,19 @@ class AutoService : AccessibilityService() {
         return ok
     }
 
+    /** list-ah sinna step (~30% screen) la scroll: card edge-la miss aagaadhu */
+    private fun swipeList() {
+        val dm = resources.displayMetrics
+        val x = dm.widthPixels * 0.5f
+        val y0 = dm.heightPixels * 0.70f
+        val y1 = y0 - dm.heightPixels * 0.30f
+        val p = Path().apply { moveTo(x, y0); lineTo(x, y1) }
+        val g = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(p, 0, 900)).build()
+        dispatchGesture(g, null, null)
+        sleep(1500)
+    }
+
     private fun scrollTop() {
         var last = ""
         for (i in 0 until 15) {
@@ -384,6 +397,9 @@ class AutoService : AccessibilityService() {
             if (!locOk) continue
             val add = adds.minByOrNull { abs(it.r.centerY() - id.r.centerY()) } ?: continue
             if (abs(add.r.centerY() - id.r.centerY()) > 220) continue
+            // card full-a theriyanum: Add button screen kulla, app bar-ku keezha, bottom-ku mela
+            val hMax = resources.displayMetrics.heightPixels - 200
+            if (add.r.centerY() < 320 || add.r.centerY() > hMax || id.r.top < 285) continue
             res.add(Pair(m.value, add))
         }
         return res
@@ -402,29 +418,33 @@ class AutoService : AccessibilityService() {
         scrollTop()
 
         val added = HashSet<String>()
-        var last = ""
-        var stuck = 0
-        for (iter in 0 until 80) {
-            if (!running) return -1
-            val l = nodes()
-            val m = ohtMatches(l, name).firstOrNull { it.first !in added }
-            if (m != null) {
-                added.add(m.first)
-                val mid = m.first
-                val opened = clickUntil(
-                    { ohtMatches(nodes(), name).firstOrNull { it.first == mid }?.second },
-                    { has(it, "Linked streets") }
-                )
-                if (!opened) return -1
-                sleep(800)
-                if (!handleDialog()) return -1
-                continue
+        // pass 0: sinna step swipe. pass 1 (onnum kidaikala na): full-page scroll
+        for (pass in 0 until 2) {
+            if (pass == 1) { if (added.isNotEmpty()) break; scrollTop() }
+            var last = ""
+            var stuck = 0
+            for (iter in 0 until 120) {
+                if (!running) return -1
+                val l = nodes()
+                val m = ohtMatches(l, name).firstOrNull { it.first !in added }
+                if (m != null) {
+                    added.add(m.first)
+                    val mid = m.first
+                    val opened = clickUntil(
+                        { ohtMatches(nodes(), name).firstOrNull { it.first == mid }?.second },
+                        { has(it, "Linked streets") }
+                    )
+                    if (!opened) return -1
+                    sleep(800)
+                    if (!handleDialog()) return -1
+                    continue
+                }
+                if (l.isEmpty()) { sleep(700); continue }
+                val sig = l.joinToString("|") { it.text }
+                if (sig == last) { stuck++; if (stuck >= 4) break } else stuck = 0
+                last = sig
+                if (pass == 0) swipeList() else { scroll(true); sleep(800) }
             }
-            if (l.isEmpty()) { sleep(700); continue }
-            val sig = l.joinToString("|") { it.text }
-            if (sig == last) { stuck++; if (stuck >= 5) break } else stuck = 0
-            last = sig
-            scroll(true); sleep(800)
         }
         if (added.isEmpty()) return 0
 
