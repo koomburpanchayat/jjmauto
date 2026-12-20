@@ -189,6 +189,23 @@ class AutoService : AccessibilityService() {
         return ok
     }
 
+    /** dropdown popup kulla unmaiyana swipe gesture (accessibility scroll action popup la work aagala) */
+    private fun scrollPopup(forward: Boolean, its: List<N>) {
+        val dm = resources.displayMetrics
+        val pr = popupRect()
+        val top = pr?.top ?: (its.minOfOrNull { it.r.top } ?: 320)
+        val bottom = pr?.bottom ?: (its.maxOfOrNull { it.r.bottom } ?: 1400)
+        val h = (bottom - top).coerceAtLeast(400)
+        val x = dm.widthPixels * 0.5f
+        val y0 = if (forward) bottom - h * 0.12f else top + h * 0.12f
+        val y1 = if (forward) y0 - h * 0.60f else y0 + h * 0.60f
+        val p = Path().apply { moveTo(x, y0); lineTo(x, y1) }
+        val g = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(p, 0, 800)).build()
+        dispatchGesture(g, null, null)
+        sleep(1300)
+    }
+
     /** list-ah sinna step (~30% screen) la scroll: card edge-la miss aagaadhu */
     private fun swipeList() {
         val dm = resources.displayMetrics
@@ -237,7 +254,13 @@ class AutoService : AccessibilityService() {
                     }
                     name = pickHabitation(manual, done, anchor)
                     if (name == null) {
-                        say("Mudinjuthu ✔  $count habitation local save. Ippo manual 3 pannitu Sync pannunga"); break
+                        if (pickError != null) {
+                            dump(true)
+                            say("'$pickError' dropdown la select aagala (dump copy aachu, chat la paste pannunga)")
+                        } else {
+                            say("Mudinjuthu ✔  $count habitation local save. Ippo manual 3 pannitu Sync pannunga")
+                        }
+                        break
                     }
                 }
                 val nm: String = name ?: break
@@ -344,20 +367,42 @@ class AutoService : AccessibilityService() {
         "yes", "no", "morning", "afternoon", "session", "watersource"
     )
 
+    private var pickError: String? = null
+
+    /** dropdown field la ippo select aagi irukkura per ("Select Habitation <name>") */
+    private fun selectedName(l: List<N>): String? =
+        l.firstOrNull { it.text.startsWith("Select Habitation ", true) && it.text.length > 20 }
+            ?.text?.substring(18)?.trim()
+
+    /** dropdown popup list-oda rect (page ScrollView thavira innoru scrollable irundha) */
+    private fun popupRect(): Rect? {
+        val sc = raw().filter { it.isScrollable && it.isVisibleToUser }
+        if (sc.size < 2) return null
+        val r = Rect(); sc.last().getBoundsInScreen(r)
+        return r
+    }
+
     /**
      * Dropdown la irundhu adutha habitation. anchor irundha, dropdown order la anchor-ku APPURAM ulla
      * habitation mattum edukkum (continue pannumbodhu mudhal-la irundhu thirumba start aagaadhu).
      */
     private fun pickHabitation(manual: Set<String>, done: Set<String>, anchor: String?): String? {
-        val trig = nodes().firstOrNull { it.text.equals("Select Habitation", true) } ?: return null
+        pickError = null
+        val trig = nodes().firstOrNull { it.text.startsWith("Select Habitation", true) } ?: return null
         click(trig); sleep(1000)
 
-        fun items(): List<N> = nodes().filter {
-            val k = norm(it.text)
-            k.length > 3 && k !in stopWords && it.r.top >= 285 &&
-                !it.text.startsWith("Update daily", true) && !it.text.startsWith("Is drinking", true) &&
-                !it.text.matches(Regex("\\d+"))
-        }.sortedBy { it.r.top }
+        val cardRe = Regex("(OHT|Sintex)/", RegexOption.IGNORE_CASE)
+        fun items(): List<N> {
+            val pr = popupRect()
+            return nodes().filter {
+                val k = norm(it.text)
+                k.length > 3 && k !in stopWords && it.r.top >= 285 &&
+                    !it.text.startsWith("Update daily", true) && !it.text.startsWith("Is drinking", true) &&
+                    !it.text.startsWith("Select Habitation", true) &&
+                    !cardRe.containsMatchIn(it.text) && !it.text.matches(Regex("\\d+")) &&
+                    (pr == null || (it.r.centerX() in pr.left..pr.right && it.r.centerY() in pr.top..pr.bottom))
+            }.sortedBy { it.r.top }
+        }
 
         // popup list-a mela top ku kondu poga
         var prev = ""
@@ -365,11 +410,12 @@ class AutoService : AccessibilityService() {
             val cur = items().joinToString("|") { it.text }
             if (cur == prev) break
             prev = cur
-            scroll(false); sleep(400)
+            scrollPopup(false, items()); sleep(200)
         }
 
         var passed = anchor == null
         var last = ""
+        var retried = false
         for (i in 0 until 40) {
             if (!running) return null
             val its = items()
@@ -381,23 +427,38 @@ class AutoService : AccessibilityService() {
             }
             if (pick != null) {
                 val t = pick.text
-                click(pick)
-                if (waitFor(2500) { has(it, "Is drinking water distributed") } == null) {
-                    tap(pick.r.centerX().toFloat(), pick.r.centerY().toFloat())
-                    waitFor(2500) { has(it, "Is drinking water distributed") }
+                var ok = false
+                for (attempt in 0 until 3) {
+                    val cx = pick.r.centerX().toFloat()
+                    val cy = pick.r.centerY().toFloat()
+                    when (attempt) {
+                        0 -> click(pick)
+                        1 -> tap(cx, cy)
+                        else -> tap(cx, cy, 180)
+                    }
+                    // dropdown field la per maarinaal thaan select aachu
+                    val w = waitFor(2500) { l ->
+                        val sn = selectedName(l)
+                        sn != null && similar(norm(sn), norm(t))
+                    }
+                    if (w != null) { ok = true; break }
                 }
+                if (!ok) { pickError = t; return null }
                 sleep(500)
                 return t
             }
             val sig = its.joinToString("|") { it.text }
             if (sig == last) {
+                // swipe-kum list maaralaya? oru thadavai accessibility scroll action try, appuram mudivu
+                if (!retried) { retried = true; scroll(true); sleep(800); continue }
                 performGlobalAction(GLOBAL_ACTION_BACK); sleep(800)
                 // anchor dropdown la kidaikala na anchor illaama thirumba try
                 if (!passed) return pickHabitation(manual, done, null)
                 return null
             }
+            retried = false
             last = sig
-            scroll(true); sleep(500)
+            scrollPopup(true, its)
         }
         return null
     }
