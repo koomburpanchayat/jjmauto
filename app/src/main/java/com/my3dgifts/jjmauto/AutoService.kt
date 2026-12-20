@@ -222,6 +222,7 @@ class AutoService : AccessibilityService() {
             var count = 0
             // habitation already select aagi irundha (▶ thattinaalum) adhula irundhu continue
             var first = resume || currentHabitation() != null
+            var anchor: String? = null   // continue: indha habitation-ku APPURAM ulladhu mattum
             while (running) {
                 val name: String?
                 if (first) {
@@ -234,12 +235,13 @@ class AutoService : AccessibilityService() {
                     if (!goToEntry()) {
                         say("Home illa 'Select Habitation' screen la irundhu start pannunga"); break
                     }
-                    name = pickHabitation(manual, done)
+                    name = pickHabitation(manual, done, anchor)
                     if (name == null) {
                         say("Mudinjuthu ✔  $count habitation local save. Ippo manual 3 pannitu Sync pannunga"); break
                     }
                 }
                 val nm: String = name ?: break
+                anchor = norm(nm)
                 ui.post { startBtn.text = "■ " + nm.take(5) }
                 val r = process(nm)
                 if (r == 0) {
@@ -342,19 +344,41 @@ class AutoService : AccessibilityService() {
         "yes", "no", "morning", "afternoon", "session", "watersource"
     )
 
-    private fun pickHabitation(manual: Set<String>, done: Set<String>): String? {
+    /**
+     * Dropdown la irundhu adutha habitation. anchor irundha, dropdown order la anchor-ku APPURAM ulla
+     * habitation mattum edukkum (continue pannumbodhu mudhal-la irundhu thirumba start aagaadhu).
+     */
+    private fun pickHabitation(manual: Set<String>, done: Set<String>, anchor: String?): String? {
         val trig = nodes().firstOrNull { it.text.equals("Select Habitation", true) } ?: return null
         click(trig); sleep(1000)
+
+        fun items(): List<N> = nodes().filter {
+            val k = norm(it.text)
+            k.length > 3 && k !in stopWords && it.r.top >= 285 &&
+                !it.text.startsWith("Update daily", true) && !it.text.startsWith("Is drinking", true) &&
+                !it.text.matches(Regex("\\d+"))
+        }.sortedBy { it.r.top }
+
+        // popup list-a mela top ku kondu poga
+        var prev = ""
+        for (t in 0 until 6) {
+            val cur = items().joinToString("|") { it.text }
+            if (cur == prev) break
+            prev = cur
+            scroll(false); sleep(400)
+        }
+
+        var passed = anchor == null
         var last = ""
-        for (i in 0 until 30) {
+        for (i in 0 until 40) {
             if (!running) return null
-            val items = nodes().filter {
-                val k = norm(it.text)
-                k.length > 2 && k !in stopWords && !it.text.startsWith("Update daily", true) &&
-                    !it.text.startsWith("Is drinking", true) && !it.text.matches(Regex("\\d+")) &&
-                    it.r.top >= trig.r.top - 8
+            val its = items()
+            var pick: N? = null
+            for (x in its) {
+                val k = norm(x.text)
+                if (!passed) { if (similar(k, anchor ?: "")) passed = true; continue }
+                if (k !in done && k !in manual) { pick = x; break }
             }
-            val pick = items.firstOrNull { norm(it.text) !in done && norm(it.text) !in manual }
             if (pick != null) {
                 val t = pick.text
                 click(pick)
@@ -365,8 +389,13 @@ class AutoService : AccessibilityService() {
                 sleep(500)
                 return t
             }
-            val sig = items.joinToString("|") { it.text }
-            if (sig == last) { performGlobalAction(GLOBAL_ACTION_BACK); return null }
+            val sig = its.joinToString("|") { it.text }
+            if (sig == last) {
+                performGlobalAction(GLOBAL_ACTION_BACK); sleep(800)
+                // anchor dropdown la kidaikala na anchor illaama thirumba try
+                if (!passed) return pickHabitation(manual, done, null)
+                return null
+            }
             last = sig
             scroll(true); sleep(500)
         }
