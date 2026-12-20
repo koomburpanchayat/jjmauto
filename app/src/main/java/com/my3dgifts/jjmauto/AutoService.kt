@@ -79,6 +79,23 @@ class AutoService : AccessibilityService() {
     }
 
     private var doneSet: MutableSet<String> = HashSet()
+    private val seenLocs = LinkedHashSet<String>()
+
+    /** per spelling konjam maariyirundhaalum (1 letter) match */
+    private fun similar(a: String, b: String): Boolean {
+        if (a == b) return true
+        if (a.length < 7 || b.length < 7 || abs(a.length - b.length) > 1) return false
+        var i = 0; var j = 0; var diff = 0
+        while (i < a.length && j < b.length) {
+            if (a[i] == b[j]) { i++; j++ }
+            else {
+                diff++; if (diff > 1) return false
+                if (a.length > b.length) i++ else if (b.length > a.length) j++ else { i++; j++ }
+            }
+        }
+        diff += (a.length - i) + (b.length - j)
+        return diff <= 1
+    }
 
     // ---------- done list ----------
     private fun today() = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
@@ -210,9 +227,18 @@ class AutoService : AccessibilityService() {
                     }
                 }
                 val nm: String = name ?: break
+                ui.post { startBtn.text = "■ " + nm.take(5) }
                 val r = process(nm)
-                if (r == 0) { say("$nm ku OHT kidaikala - back poi, manual list la serthutu thirumba start pannunga"); break }
-                if (r < 0) { say("$nm la error / stop"); break }
+                if (r == 0) {
+                    dump(true)
+                    say("$nm ku OHT kidaikala. Screen la paartha locations: ${seenLocs.take(12).joinToString(", ")}  (dump copy aachu, chat la paste pannunga)")
+                    break
+                }
+                if (r < 0) {
+                    dump(true)
+                    say("$nm la error / stop  (dump copy aachu, chat la paste pannunga)")
+                    break
+                }
                 done.add(norm(nm)); saveDone(done); count++
             }
         } catch (e: Exception) {
@@ -316,7 +342,16 @@ class AutoService : AccessibilityService() {
                     it.r.top >= trig.r.top - 8
             }
             val pick = items.firstOrNull { norm(it.text) !in done && norm(it.text) !in manual }
-            if (pick != null) { val t = pick.text; click(pick); sleep(900); return t }
+            if (pick != null) {
+                val t = pick.text
+                click(pick)
+                if (waitFor(2500) { has(it, "Is drinking water distributed") } == null) {
+                    tap(pick.r.centerX().toFloat(), pick.r.centerY().toFloat())
+                    waitFor(2500) { has(it, "Is drinking water distributed") }
+                }
+                sleep(500)
+                return t
+            }
             val sig = items.joinToString("|") { it.text }
             if (sig == last) { performGlobalAction(GLOBAL_ACTION_BACK); return null }
             last = sig
@@ -339,8 +374,13 @@ class AutoService : AccessibilityService() {
             // already add aana card (Water Supplied Details kamikkum) skip
             val nextTop = cardTops.firstOrNull { it > id.r.top + 5 } ?: Int.MAX_VALUE
             if (detailTops.any { it > id.r.top && it < nextTop }) continue
-            val locOk = norm(id.text.substring(m.range.last + 1)) == nn ||
-                l.any { it !== id && norm(it.text) == nn && it.r.top >= id.r.top - 5 && it.r.top - id.r.top < 170 }
+            l.filter {
+                it !== id && it.r.top > id.r.top && it.r.top - id.r.top < 170 &&
+                    !cardRe.containsMatchIn(it.text) && !(it.text.length <= 8 && it.text.contains("Add", true)) &&
+                    abs(it.r.left - id.r.left) < 24
+            }.minByOrNull { it.r.top }?.let { seenLocs.add(it.text) }
+            val locOk = similar(norm(id.text.substring(m.range.last + 1)), nn) ||
+                l.any { it !== id && similar(norm(it.text), nn) && it.r.top >= id.r.top - 5 && it.r.top - id.r.top < 170 }
             if (!locOk) continue
             val add = adds.minByOrNull { abs(it.r.centerY() - id.r.centerY()) } ?: continue
             if (abs(add.r.centerY() - id.r.centerY()) > 220) continue
@@ -352,8 +392,13 @@ class AutoService : AccessibilityService() {
     /** returns number of OHT added (0 = none found), -1 = error */
     private fun process(name: String): Int {
         waitFor(8000) { has(it, "Is drinking water distributed") } ?: return -1
-        nodes().firstOrNull { it.text.equals("Yes", true) }?.let { click(it); sleep(1000) }
-        waitFor(8000) { has(it, "Water source") } ?: return -1
+        seenLocs.clear()
+        val yesOk = clickUntil(
+            { nodes().firstOrNull { it.text.equals("Yes", true) } },
+            { has(it, "Water source") }
+        )
+        if (!yesOk) return -1
+        sleep(800)
         scrollTop()
 
         val added = HashSet<String>()
@@ -375,10 +420,11 @@ class AutoService : AccessibilityService() {
                 if (!handleDialog()) return -1
                 continue
             }
+            if (l.isEmpty()) { sleep(700); continue }
             val sig = l.joinToString("|") { it.text }
-            if (sig == last) { stuck++; if (stuck >= 2) break } else stuck = 0
+            if (sig == last) { stuck++; if (stuck >= 5) break } else stuck = 0
             last = sig
-            scroll(true); sleep(600)
+            scroll(true); sleep(800)
         }
         if (added.isEmpty()) return 0
 
@@ -469,7 +515,7 @@ class AutoService : AccessibilityService() {
     }
 
     // ---------- debug ----------
-    private fun dump() {
+    private fun dump(quiet: Boolean = false) {
         val sb = StringBuilder()
         for (n in raw()) {
             val r = Rect(); n.getBoundsInScreen(r)
@@ -477,6 +523,6 @@ class AutoService : AccessibilityService() {
         }
         val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText("dump", sb.toString()))
-        say("Screen dump clipboard la copy aachu")
+        if (!quiet) say("Screen dump clipboard la copy aachu")
     }
 }
