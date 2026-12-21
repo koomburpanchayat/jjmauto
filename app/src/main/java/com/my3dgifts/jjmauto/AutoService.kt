@@ -109,7 +109,31 @@ class AutoService : AccessibilityService() {
 
     // ---------- helpers ----------
     private fun norm(s: String) = s.lowercase().replace(Regex("[^a-z0-9]"), "")
-    private fun sleep(ms: Long) { try { Thread.sleep(ms) } catch (e: InterruptedException) { running = false } }
+    /** speed setting: 0 slow, 1 normal (default), 2 fast */
+    private fun spd(): Int = prefs.getInt("speed", 1)
+    private fun swipeMs(): Long = when (spd()) { 0 -> 800L; 1 -> 650L; else -> 450L }
+    private fun swipeFrac(): Float = when (spd()) { 0 -> 0.60f; 1 -> 0.55f; else -> 0.45f }
+
+    private fun sleep(ms: Long) {
+        val f = when (spd()) { 0 -> 1.0; 1 -> 0.8; else -> 0.55 }
+        try { Thread.sleep((ms * f).toLong().coerceAtLeast(40L)) } catch (e: InterruptedException) { running = false }
+    }
+
+    private fun editDist(a: String, b: String): Int {
+        val d = Array(a.length + 1) { IntArray(b.length + 1) }
+        for (i in 0..a.length) d[i][0] = i
+        for (j in 0..b.length) d[0][j] = j
+        for (i in 1..a.length) for (j in 1..b.length) {
+            val c = if (a[i - 1] == b[j - 1]) 0 else 1
+            d[i][j] = minOf(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + c)
+        }
+        return d[a.length][b.length]
+    }
+
+    /** manual list la irukkura ooru-a (spelling konjam vera irundhaalum) adaiyaalam kaana */
+    private fun isManual(k: String, manual: Set<String>): Boolean = manual.any { m ->
+        k == m || (k.length >= 7 && m.length >= 7 && (editDist(k, m) <= 2 || k.take(4) == m.take(4)))
+    }
 
     private fun label(n: AccessibilityNodeInfo): String =
         (n.text?.toString() ?: n.contentDescription?.toString() ?: "").replace("\n", " ").trim()
@@ -198,10 +222,10 @@ class AutoService : AccessibilityService() {
         val h = (bottom - top).coerceAtLeast(400)
         val x = dm.widthPixels * 0.5f
         val y0 = if (forward) bottom - h * 0.12f else top + h * 0.12f
-        val y1 = if (forward) y0 - h * 0.60f else y0 + h * 0.60f
+        val y1 = if (forward) y0 - h * swipeFrac() else y0 + h * swipeFrac()
         val p = Path().apply { moveTo(x, y0); lineTo(x, y1) }
         val g = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(p, 0, 800)).build()
+            .addStroke(GestureDescription.StrokeDescription(p, 0, swipeMs())).build()
         dispatchGesture(g, null, null)
         sleep(1300)
     }
@@ -214,7 +238,7 @@ class AutoService : AccessibilityService() {
         val y1 = y0 - dm.heightPixels * 0.30f
         val p = Path().apply { moveTo(x, y0); lineTo(x, y1) }
         val g = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(p, 0, 900)).build()
+            .addStroke(GestureDescription.StrokeDescription(p, 0, swipeMs() + 100)).build()
         dispatchGesture(g, null, null)
         sleep(1500)
     }
@@ -423,7 +447,7 @@ class AutoService : AccessibilityService() {
             for (x in its) {
                 val k = norm(x.text)
                 if (!passed) { if (similar(k, anchor ?: "")) passed = true; continue }
-                if (k !in done && k !in manual) { pick = x; break }
+                if (!done.any { similar(k, it) } && !isManual(k, manual)) { pick = x; break }
             }
             if (pick != null) {
                 val t = pick.text

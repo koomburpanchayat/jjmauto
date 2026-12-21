@@ -26,6 +26,15 @@ class MainActivity : Activity() {
         ))
         root.addView(btn("Accessibility settings") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
 
+        root.addView(tv("Speed (scroll + wait): Fast na vegama pogum, aana miss aaga chance konjam athigam. Normal recommended."))
+        val rg = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
+        listOf("Slow", "Normal", "Fast").forEachIndexed { i, n ->
+            rg.addView(RadioButton(this).apply { text = n; id = 100 + i })
+        }
+        rg.check(100 + prefs.getInt("speed", 1))
+        rg.setOnCheckedChangeListener { _, id -> prefs.edit().putInt("speed", id - 100).apply() }
+        root.addView(rg)
+
         root.addView(tv("Manual-a nee select panra habitation (oru line oru per) - indha per ellam automation skip pannum:"))
         val et = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
