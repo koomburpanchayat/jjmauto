@@ -361,17 +361,26 @@ class AutoService : AccessibilityService() {
         return cands.minByOrNull { it.r.top }?.text
     }
 
-    /** "Data has been saved on your phone" popup -> Ok. Pala vazhi, ovvondrukkum appuram popup maraindhucha check */
+    /**
+     * "Data has been saved on your phone successfully. Ok" popup. Dump la paartha padi dialog muzhuvadhum
+     * oru clickable node (text: "...successfully. Ok", full screen). Adhanaala adhaiye ACTION_CLICK pannanum.
+     */
     private fun dismissSavedPopup(): Boolean {
         fun gone() = waitFor(2000) { !has(it, "saved on your phone") } != null
-        // 1) "Ok" node click (3 muraigal: node click, tap, long tap)
-        if (clickUntil({ nodes().firstOrNull { it.text.equals("Ok", true) } }, { !has(it, "saved on your phone") })) return true
-        // 2) dialog muzhuvadhum oru node-a merge aagi irundha: adhoda keezha-pakkam (Ok button) tap
-        val msg = nodes().firstOrNull { it.text.contains("saved on your phone", true) }
-        if (msg != null && msg.r.height() > 400) {
-            tap(msg.r.centerX().toFloat(), msg.r.bottom - 145f)
-            if (gone()) return true
+        // 1) merged node-a (ilana adhoda parent) ACTION_CLICK
+        for (i in 0 until 2) {
+            val msg = nodes().firstOrNull { it.text.contains("saved on your phone", true) } ?: return true
+            var c: AccessibilityNodeInfo? = msg.node
+            var clicked = false
+            var k = 0
+            while (c != null && k < 6) {
+                if (c.isClickable && c.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { clicked = true; break }
+                c = c.parent; k++
+            }
+            if (clicked && gone()) return true
         }
+        // 2) "Ok" thani node-a irundha
+        if (clickUntil({ nodes().firstOrNull { it.text.equals("Ok", true) } }, { !has(it, "saved on your phone") })) return true
         // 3) screen position: Ok button ~58% height, nadu
         val dm = resources.displayMetrics
         for (f in listOf(0.584f, 0.56f, 0.61f, 0.54f)) {
