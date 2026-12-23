@@ -75,7 +75,14 @@ class AutoService : AccessibilityService() {
     private fun toggle(resume: Boolean) {
         if (running) { running = false; worker?.interrupt(); startBtn.text = "▶"; return }
         running = true; startBtn.text = "■"
-        worker = Thread { runAll(resume) }.also { it.start() }
+        worker = Thread { runAll(resume) }.also {
+            it.setUncaughtExceptionHandler { _, e ->
+                running = false
+                say("Crash: ${e.javaClass.simpleName} ${e.message}")
+                ui.post { startBtn.text = "▶" }
+            }
+            it.start()
+        }
     }
 
     private var doneSet: MutableSet<String> = HashSet()
@@ -175,7 +182,10 @@ class AutoService : AccessibilityService() {
         return null
     }
 
-    private fun tap(x: Float, y: Float, dur: Long = 60): Boolean {
+    private fun tap(x0: Float, y0: Float, dur: Long = 60): Boolean {
+        val dm = resources.displayMetrics
+        val x = x0.coerceIn(2f, dm.widthPixels - 2f)
+        val y = y0.coerceIn(2f, dm.heightPixels - 2f)
         val p = Path().apply { moveTo(x, y) }
         val g = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(p, 0, dur)).build()
@@ -221,8 +231,10 @@ class AutoService : AccessibilityService() {
         val bottom = pr?.bottom ?: (its.maxOfOrNull { it.r.bottom } ?: 1400)
         val h = (bottom - top).coerceAtLeast(400)
         val x = dm.widthPixels * 0.5f
-        val y0 = if (forward) bottom - h * 0.12f else top + h * 0.12f
-        val y1 = if (forward) y0 - h * swipeFrac() else y0 + h * swipeFrac()
+        val ya = if (forward) bottom - h * 0.12f else top + h * 0.12f
+        val yb = if (forward) ya - h * swipeFrac() else ya + h * swipeFrac()
+        val y0 = ya.coerceIn(10f, dm.heightPixels - 10f)
+        val y1 = yb.coerceIn(10f, dm.heightPixels - 10f)
         val p = Path().apply { moveTo(x, y0); lineTo(x, y1) }
         val g = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(p, 0, swipeMs())).build()
@@ -303,8 +315,8 @@ class AutoService : AccessibilityService() {
                 }
                 done.add(norm(nm)); saveDone(done); count++
             }
-        } catch (e: Exception) {
-            say("Error: ${e.message}")
+        } catch (e: Throwable) {
+            say("Error: ${e.javaClass.simpleName} ${e.message}")
         } finally {
             running = false
             ui.post { startBtn.text = "▶" }
@@ -349,25 +361,41 @@ class AutoService : AccessibilityService() {
         return cands.minByOrNull { it.r.top }?.text
     }
 
+    /** "Data has been saved on your phone" popup -> Ok. Pala vazhi, ovvondrukkum appuram popup maraindhucha check */
+    private fun dismissSavedPopup(): Boolean {
+        fun gone() = waitFor(2000) { !has(it, "saved on your phone") } != null
+        // 1) "Ok" node click (3 muraigal: node click, tap, long tap)
+        if (clickUntil({ nodes().firstOrNull { it.text.equals("Ok", true) } }, { !has(it, "saved on your phone") })) return true
+        // 2) dialog muzhuvadhum oru node-a merge aagi irundha: adhoda keezha-pakkam (Ok button) tap
+        val msg = nodes().firstOrNull { it.text.contains("saved on your phone", true) }
+        if (msg != null && msg.r.height() > 400) {
+            tap(msg.r.centerX().toFloat(), msg.r.bottom - 145f)
+            if (gone()) return true
+        }
+        // 3) screen position: Ok button ~58% height, nadu
+        val dm = resources.displayMetrics
+        for (f in listOf(0.584f, 0.56f, 0.61f, 0.54f)) {
+            if (!running) return false
+            tap(dm.widthPixels / 2f, dm.heightPixels * f)
+            if (gone()) return true
+        }
+        return false
+    }
+
     /** Select Habitation screen ku poga: success popup Ok, home la "Daily water supply entry" card */
     private fun goToEntry(): Boolean {
         for (i in 0 until 14) {
             if (!running) return false
             val l = nodes()
-            if (has(l, "Select Habitation")) return true
             if (has(l, "saved on your phone")) {
-                val okDone = clickUntil(
-                    { nodes().firstOrNull { it.text.equals("Ok", true) } },
-                    { !has(it, "saved on your phone") }
-                )
-                if (!okDone) {
-                    // Ok node kidaikala na, popup-oda Ok button position (~58% height) tap
-                    val dm = resources.displayMetrics
-                    tap(dm.widthPixels / 2f, dm.heightPixels * 0.584f)
-                    sleep(1200)
+                if (!dismissSavedPopup()) {
+                    dump(true)
+                    say("Ok popup click aagala (dump copy aachu, chat la paste pannunga)")
+                    return false
                 }
                 sleep(1000); continue
             }
+            if (has(l, "Select Habitation")) return true
             if (has(l, "Submit daily distribution reports") || has(l, "Our Services")) {
                 val okCard = clickUntil(
                     {
